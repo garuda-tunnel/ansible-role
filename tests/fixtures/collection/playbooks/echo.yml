@@ -1,0 +1,33 @@
+- name: Record public inputs received over SSH
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Write decoded inputs
+      ansible.builtin.copy:
+        dest: "{{ out_dir }}/{{ inventory_hostname }}.json"
+        content: >-
+          {{ {'vars': probe_vars | default(none),
+              'host_var': probe_host_var | default(none),
+              'user': ansible_user} | to_json }}
+        mode: "0600"
+
+    # No built-in file module appends identical lines on every invocation.
+    - name: Append a run marker
+      ansible.builtin.shell: printf 'run\n' >> "$OUT_DIR/runs.log"
+      environment:
+        OUT_DIR: "{{ out_dir }}"
+      changed_when: true
+
+    - name: Observe the delegated SSH connection
+      ansible.builtin.command: printenv SSH_CONNECTION
+      delegate_to: "{{ head | default(inventory_hostname) }}"
+      register: delegated
+      changed_when: false
+      when: head is defined
+
+    - name: Record the delegated server address
+      ansible.builtin.copy:
+        dest: "{{ out_dir }}/delegated.txt"
+        content: "{{ delegated.stdout }}"
+        mode: "0600"
+      when: head is defined

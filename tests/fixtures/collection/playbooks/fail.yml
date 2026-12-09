@@ -1,0 +1,20 @@
+- name: Fail until the operator removes the failure marker
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Check the failure marker
+      ansible.builtin.stat:
+        path: "{{ out_dir }}/fail"
+      register: failure
+
+    - name: Refuse the requested run
+      ansible.builtin.fail:
+        msg: Requested fixture failure
+      when: failure.stat.exists
+
+    # Preserve duplicate markers to count separate successful invocations.
+    - name: Append a run marker
+      ansible.builtin.shell: printf 'run\n' >> "$OUT_DIR/runs.log"
+      environment:
+        OUT_DIR: "{{ out_dir }}"
+      changed_when: true

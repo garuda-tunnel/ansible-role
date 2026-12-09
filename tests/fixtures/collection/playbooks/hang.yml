@@ -1,0 +1,8 @@
+- name: Hold a controller child process open
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Sleep on the controller
+      ansible.builtin.command: "sleep {{ sleep_seconds }}"
+      delegate_to: localhost
+      changed_when: false

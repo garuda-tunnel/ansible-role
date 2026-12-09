@@ -1,0 +1,10 @@
+namespace: fixture
+name: probe
+version: 0.1.0
+readme: README.md
+authors:
+  - Example Maintainer
+description: Controller integration-test probes.
+license:
+  - Apache-2.0
+dependencies: {}
