@@ -49,6 +49,29 @@ class Root:
     out_dir: Path
     collection: Path
 
+    @property
+    def cache(self) -> Path:
+        """Return this root's collection cache, set up by the ``root`` fixture."""
+        return self.path.parent / "cache/ansible-role/collections"
+
+
+def git_source(bare: Path, ref: str) -> dict[str, str]:
+    """Return the ``collection`` input selecting ``ref`` of a local bare repo."""
+    return {"source": f"git+{bare.as_uri()}", "ref": ref}
+
+
+def install_wrapper(root: Root, name: str, script: str) -> None:
+    """Shadow a controller tool for this root's runs with a shell script.
+
+    The script may call the real tool by path: resolve it before calling this.
+    """
+    directory = root.path / f"{name}-bin"
+    directory.mkdir()
+    wrapper = directory / name
+    wrapper.write_text(script)
+    wrapper.chmod(0o700)
+    root.env["PATH"] = f"{directory}:{root.env['PATH']}"
+
 
 def command(
     args: list[str],

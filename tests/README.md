@@ -19,7 +19,7 @@ Keep `TMPDIR` short enough for Unix sockets; see the module prerequisites.
 
 ```sh
 uv venv
-uv pip install -r tests/requirements.txt
+uv pip install -r tests/requirements.txt   # linters only: tests/requirements-tools.txt
 .venv/bin/pytest -v
 tofu init
 tofu test
@@ -34,8 +34,15 @@ shellcheck scripts/run.sh
 marker identifies real `tofu apply` and SSH probes in `run/`: lifecycle and
 individual triggers, structured/literal transport, delegation, immutable git
 cache reuse/races, failed installs, secret-file isolation, timeout cleanup,
-launcher-loss cleanup, and inherited SSH arguments with both host-key policies
-without writing unverified keys to the caller's known_hosts.
+launcher-loss cleanup, git-install timeout without a leftover cache stage, a
+private emptied `TMPDIR` and 0600 extra-vars file (via a transparent `uv`
+wrapper), refusal of group/other-writable cache directories, refusal of the
+`#jinja2:` override header, and inherited SSH arguments with both host-key
+policies without writing unverified keys to the caller's known_hosts, and the
+git no-prompt settings reaching only the collection install (never the playbook,
+never overriding `GIT_SSH`, `GIT_SSH_COMMAND` or `core.sshCommand`). Not
+covered: refusal of a cache directory owned by another user (needs a second
+account).
 
 Each test owns its state, local collection tree, output, and collection cache.
 The Ansible package cache may be shared to avoid downloading pins per test.

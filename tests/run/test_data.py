@@ -12,7 +12,7 @@ import shutil
 from typing import TYPE_CHECKING
 
 import pytest
-from conftest import Root, apply
+from conftest import Root, apply, git_source, install_wrapper
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -76,10 +76,7 @@ def test_cached_collection_survives_source_loss(
     Assertion: a new playbook run succeeds after deleting the source repo.
     Method: install a tag, delete its repo, change vars, and apply again.
     """
-    root.tfvars["collection"] = {
-        "source": f"git+{git_collection.as_uri()}",
-        "ref": "v0.1.0",
-    }
+    root.tfvars["collection"] = git_source(git_collection, "v0.1.0")
     result = apply(root, root.tfvars)
     assert result.returncode == 0, result.stdout + result.stderr
     shutil.rmtree(git_collection)
@@ -109,13 +106,10 @@ def test_parallel_runs_share_one_cache_entry(root: Root, git_collection: Path) -
     )
     for name in ("one", "two"):
         (root.out_dir / name).mkdir()
-    root.tfvars["collection"] = {
-        "source": f"git+{git_collection.as_uri()}",
-        "ref": "v0.1.0",
-    }
+    root.tfvars["collection"] = git_source(git_collection, "v0.1.0")
     result = apply(root, root.tfvars)
     assert result.returncode == 0, result.stdout + result.stderr
-    cache = root.path.parent / "cache/ansible-role/collections"
+    cache = root.cache
     entries = list(cache.iterdir())
     assert len(entries) == 1
     assert not list(cache.rglob("*.tmp.*"))
@@ -141,7 +135,7 @@ def test_collection_install_failure_stops_before_playbook(root: Root) -> None:
     result = apply(root, root.tfvars)
     assert result.returncode != 0
     assert not (root.out_dir / "runs.log").exists()
-    cache = root.path.parent / "cache/ansible-role/collections"
+    cache = root.cache
     key = hashlib.sha256(b"git+file:///nonexistent.git\nv0.1.0").hexdigest()
     assert not (cache / key).exists()
     assert not list(cache.rglob("*.tmp.*"))
@@ -158,25 +152,19 @@ def test_successful_install_without_content_is_not_cached(
     Assertion: no successful apply, completed cache key, or staging leftovers.
     Method: stub only install-side effects to omit collection content.
     """
-    directory = root.path / "uv-bin"
-    directory.mkdir()
-    wrapper = directory / "uv"
-    wrapper.write_text(
+    install_wrapper(
+        root,
+        "uv",
         '#!/bin/sh\nwhile [ "$#" -gt 0 ]; do\n'
         '  if [ "$1" = "-p" ] && [ "$UV_STAGE_KIND" = empty ]; then\n'
         '    mkdir -p "$2/ansible_collections"\n'
         "  fi\n  shift\ndone\nexit 0\n",
     )
-    wrapper.chmod(0o700)
-    root.env.update(
-        PATH=f"{directory}:{root.env['PATH']}",
-        UV_STAGE_KIND=stage_kind,
-    )
+    root.env["UV_STAGE_KIND"] = stage_kind
     root.tfvars["collection"] = {
         "source": "git+file:///nonexistent.git",
         "ref": "v0.1.0",
     }
     result = apply(root, root.tfvars)
     assert result.returncode != 0
-    cache = root.path.parent / "cache/ansible-role/collections"
-    assert list(cache.iterdir()) == []
+    assert list(root.cache.iterdir()) == []

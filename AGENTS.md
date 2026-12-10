@@ -12,3 +12,5 @@
 - Preserve immutable git refs, atomic cache publication, and whole-tree cleanup
   on timeout/interrupt. Do not weaken safety tests to accommodate a missing tool.
 - Run the gates documented in [tests/README.md](tests/README.md) before committing.
+- Semver: a change to the generated inventory or to how `run_hash` is built
+  re-runs every consumer's apply, so it is breaking (major).

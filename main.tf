@@ -3,13 +3,16 @@ resource "terraform_data" "run" {
   triggers_replace = [local.run_hash]
 
   lifecycle {
-    # Ansible treats extra vars as trusted template source on the controller.
+    # Ansible treats extra vars as trusted template source on the controller:
+    # besides the delimiters, a string starting with "#jinja2:" is a template
+    # (ansible-core _jinja_bits.JINJA2_OVERRIDE); in JSON that is `"#jinja2:`.
+    # shortcut: also refuses a string that merely contains `"#jinja2:`, relax if a consumer needs one.
     precondition {
-      condition = !can(regex("\\{[{%#]", jsonencode([
+      condition = !can(regex("\\{[{%#]|\"#jinja2:", jsonencode([
         var.collection, var.playbook, var.hosts, var.limit, var.vars,
         var.host_key_check, var.generation, var.timeout, var.ansible_requirements
       ])))
-      error_message = "No input may contain the Jinja delimiters {{, {% or {#: they would be evaluated as templates on the controller."
+      error_message = "No input may contain the Jinja delimiters {{, {% or {#, or a string starting with #jinja2: (a Jinja override header); they would be evaluated as templates on the controller."
     }
   }
 

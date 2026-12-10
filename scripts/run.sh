@@ -53,6 +53,38 @@ stop_tree() {
     if [ -n "$stage" ]; then rm -rf "$stage"; fi
 }
 
+# One isolated uv environment per call: $1 is the collections path, the rest the
+# command. INT/TERM are blocked in the child so our trap can freeze its tree
+# before workers are reparented. Non-empty run_prompt and run_ssh reach only
+# this call's environment as GIT_TERMINAL_PROMPT and GIT_SSH_COMMAND.
+run_prompt=
+run_ssh=
+run_uv() {
+    run_collections=$1
+    shift
+    ANSIBLE_COLLECTIONS_PATH="$run_collections" \
+        env --block-signal=INT,TERM \
+        ${run_prompt:+"GIT_TERMINAL_PROMPT=$run_prompt"} \
+        ${run_ssh:+"GIT_SSH_COMMAND=$run_ssh"} \
+        uv run --isolated --no-project --with-requirements "$AR_REQUIREMENTS" "$@" &
+    wait "$!"
+}
+
+# Cached collection code runs on this controller: refuse a directory another
+# user owns or can write to.
+require_private() {
+    private_mode=$(ls -ldL "$1")
+    private_mode=${private_mode%% *}
+    # Mode characters 6 and 9 are the group and other write bits.
+    case "$private_mode" in ?????w*|????????w*) private_mode= ;; esac
+    # test -O is not POSIX but is implemented by every sh this module supports (dash, bash, ash).
+    # shellcheck disable=SC3067
+    if [ ! -d "$1" ] || [ ! -O "$1" ] || [ -z "$private_mode" ]; then
+        printf '%s\n' "Cache directory $1 must be owned by the current user and not writable by group or others." >&2
+        exit 1
+    fi
+}
+
 trap '
     if [ -n "$watcher" ]; then
         kill "$watcher" 2>/dev/null || :
@@ -68,7 +100,8 @@ case "$AR_SOURCE" in
         key=$(printf '%s\n%s' "$AR_SOURCE" "$AR_REF" | sha256sum)
         key=${key%% *}
         # shortcut: unbounded cache, add pruning when controllers run out of disk
-        collections="${XDG_CACHE_HOME:-$HOME/.cache}/ansible-role/collections/$key"
+        cache_root="${XDG_CACHE_HOME:-$HOME/.cache}/ansible-role/collections"
+        collections="$cache_root/$key"
         # Set before forking so the watcher knows this run's staging directory.
         stage="$collections.tmp.$run_pid"
         ;;
@@ -101,20 +134,29 @@ if [ -n "$AR_LIMIT" ]; then
     printf '%s' "$AR_LIMIT" > "$work/limit"
 fi
 
-# Child signals must not reparent workers before our trap freezes the tree.
 case "$AR_SOURCE" in
     git+*)
-        if [ ! -d "$collections" ]; then
-            mkdir -p "$(dirname "$collections")"
+        mkdir -p "$cache_root"
+        require_private "${cache_root%/*}"
+        require_private "$cache_root"
+        if [ -d "$collections" ]; then
+            require_private "$collections"
+        else
             mkdir "$stage"
+            # The install must never wait for a credential prompt. These settings
+            # reach only this call: GIT_SSH_COMMAND would override the caller's
+            # GIT_SSH and core.sshCommand, so it is injected only when neither
+            # nor GIT_SSH_COMMAND itself is set.
+            run_prompt=0
+            if [ "${GIT_SSH_COMMAND+set}" != set ] && [ "${GIT_SSH+set}" != set ] &&
+                ! git -C "$work" config --get core.sshCommand > /dev/null 2>&1; then
+                run_ssh="ssh -o BatchMode=yes"
+            fi
             # errexit must stop here: an empty stage must never become a cache hit.
-            ANSIBLE_COLLECTIONS_PATH="$stage" \
-                env --block-signal=INT,TERM \
-                uv run --isolated --no-project --with-requirements "$AR_REQUIREMENTS" \
-                ansible-galaxy collection install --no-deps -p "$stage" \
-                "$AR_SOURCE,$AR_REF" &
-            child=$!
-            wait "$child"
+            run_uv "$stage" ansible-galaxy collection install --no-deps -p "$stage" \
+                "$AR_SOURCE,$AR_REF"
+            run_prompt=
+            run_ssh=
             if [ ! -d "$stage/ansible_collections" ] ||
                 [ -z "$(ls -A "$stage/ansible_collections")" ]; then
                 printf '%s\n' "Collection installation produced no content." >&2
@@ -132,12 +174,8 @@ case "$AR_SOURCE" in
         fi
         ;;
     *)
-        ANSIBLE_COLLECTIONS_PATH="$collections" \
-            env --block-signal=INT,TERM \
-            uv run --isolated --no-project --with-requirements "$AR_REQUIREMENTS" \
-            ansible-galaxy collection install --no-deps -p "$collections" "$AR_SOURCE" &
-        child=$!
-        wait "$child"
+        run_uv "$collections" ansible-galaxy collection install --no-deps \
+            -p "$collections" "$AR_SOURCE"
         ;;
 esac
 
@@ -145,9 +183,4 @@ set -- "$AR_PLAYBOOK" -i "$work/inventory.json"
 if [ -n "$AR_LIMIT" ]; then
     set -- "$@" --limit "@$work/limit"
 fi
-ANSIBLE_COLLECTIONS_PATH="$collections" \
-    env --block-signal=INT,TERM \
-    uv run --isolated --no-project --with-requirements "$AR_REQUIREMENTS" \
-    ansible-playbook "$@" -e "@$work/vars.json" &
-child=$!
-wait "$child"
+run_uv "$collections" ansible-playbook "$@" -e "@$work/vars.json"

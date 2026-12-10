@@ -29,7 +29,7 @@ variable "playbook" {
 }
 
 variable "hosts" {
-  description = "Complete SSH inventory, including delegation hosts. Private key files are controller paths; their contents are never read by this module."
+  description = "SSH inventory: the execution hosts plus any delegation hosts; every entry is part of the run hash. Private key files are controller paths; their contents are never read by this module."
   type = map(object({
     address              = string
     port                 = optional(number, 22)
@@ -47,6 +47,11 @@ variable "hosts" {
   validation {
     condition     = alltrue([for name in keys(var.hosts) : can(regex("^[A-Za-z0-9][A-Za-z0-9_.-]*$", name))])
     error_message = "hosts names must begin with a letter or digit and contain only letters, digits, underscores, dots or hyphens."
+  }
+
+  validation {
+    condition     = !anytrue([for name in keys(var.hosts) : contains(["all", "ungrouped", "localhost", "127.0.0.1"], name)])
+    error_message = "hosts names must not be all, ungrouped, localhost or 127.0.0.1: they are reserved by Ansible."
   }
 
   validation {
@@ -76,7 +81,7 @@ variable "hosts" {
 }
 
 variable "limit" {
-  description = "Inventory host names to run against. Null (the default) runs against every host; delegation can still use the complete inventory."
+  description = "Inventory host names to run against. Null (the default) runs against every host; delegation can still use hosts outside the limit. Always set it when delegation-only hosts are present."
   type        = list(string)
   default     = null
 

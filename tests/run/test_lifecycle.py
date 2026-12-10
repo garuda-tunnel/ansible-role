@@ -11,7 +11,7 @@ import shutil
 from typing import TYPE_CHECKING
 
 import pytest
-from conftest import MODULE, Root, apply, command, plan_actions, runs
+from conftest import MODULE, Root, apply, command, git_source, plan_actions, runs
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -70,10 +70,7 @@ def test_each_trigger_reruns(  # noqa: C901, PLR0912
     """
     pin = root.path / "requirements.txt"
     if trigger == "collection_ref":
-        root.tfvars["collection"] = {
-            "source": f"git+{git_collection.as_uri()}",
-            "ref": "v0.1.0",
-        }
+        root.tfvars["collection"] = git_source(git_collection, "v0.1.0")
     if trigger == "requirements_content":
         shutil.copyfile(MODULE / "requirements.txt", pin)
         root.tfvars["ansible_requirements"] = str(pin)

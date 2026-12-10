@@ -91,6 +91,22 @@ run "rejects_git_http" {
   expect_failures = [var.collection]
 }
 
+run "rejects_source_comma" {
+  command = plan
+  variables {
+    collection = { source = "git+https://example.net/acme/col.git,v9.9.9", ref = "v1.0.0" }
+  }
+  expect_failures = [var.collection]
+}
+
+run "rejects_source_whitespace" {
+  command = plan
+  variables {
+    collection = { source = "git+https://example.net/acme/col.git --force", ref = "v1.0.0" }
+  }
+  expect_failures = [var.collection]
+}
+
 run "rejects_relative_source" {
   command = plan
   variables {
@@ -144,6 +160,46 @@ run "rejects_host_name" {
   variables {
     hosts = {
       "bad name" = { address = "192.0.2.10", user = "admin", ssh_private_key_file = "/secure/key" }
+    }
+  }
+  expect_failures = [var.hosts]
+}
+
+run "rejects_reserved_host_name_all" {
+  command = plan
+  variables {
+    hosts = {
+      all = { address = "192.0.2.10", user = "admin", ssh_private_key_file = "/secure/key" }
+    }
+  }
+  expect_failures = [var.hosts]
+}
+
+run "rejects_reserved_host_name_ungrouped" {
+  command = plan
+  variables {
+    hosts = {
+      ungrouped = { address = "192.0.2.10", user = "admin", ssh_private_key_file = "/secure/key" }
+    }
+  }
+  expect_failures = [var.hosts]
+}
+
+run "rejects_reserved_host_name_localhost" {
+  command = plan
+  variables {
+    hosts = {
+      localhost = { address = "192.0.2.10", user = "admin", ssh_private_key_file = "/secure/key" }
+    }
+  }
+  expect_failures = [var.hosts]
+}
+
+run "rejects_reserved_loopback_name" {
+  command = plan
+  variables {
+    hosts = {
+      "127.0.0.1" = { address = "192.0.2.10", user = "admin", ssh_private_key_file = "/secure/key" }
     }
   }
   expect_failures = [var.hosts]
@@ -317,4 +373,29 @@ run "rejects_jinja_user" {
     }
   }
   expect_failures = [terraform_data.run]
+}
+
+run "rejects_jinja_override_vars" {
+  command = plan
+  variables {
+    vars = { a = "#jinja2:variable_start_string:'[%' , variable_end_string:'%]'" }
+  }
+  expect_failures = [terraform_data.run]
+}
+
+run "rejects_jinja_override_host_vars" {
+  command = plan
+  variables {
+    hosts = {
+      node = { address = "192.0.2.10", user = "admin", ssh_private_key_file = "/secure/key", vars = { x = "#jinja2:lstrip_blocks:True" } }
+    }
+  }
+  expect_failures = [terraform_data.run]
+}
+
+run "accepts_jinja_override_text_with_leading_space" {
+  command = plan
+  variables {
+    vars = { a = " #jinja2:literal" }
+  }
 }

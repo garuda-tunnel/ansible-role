@@ -40,8 +40,7 @@ module "head" {
 
   collection = local.collection
   playbook   = "acme.k3s.bootstrap"
-  hosts      = local.hosts
-  limit      = ["head"]
+  hosts      = { head = local.hosts.head }
 }
 
 module "worker" {
@@ -49,7 +48,7 @@ module "worker" {
 
   collection = local.collection
   playbook   = "acme.k3s.join"
-  hosts      = local.hosts
+  hosts      = { head = local.hosts.head, worker = local.hosts.worker }
   limit      = ["worker"]
   vars       = { head = "head" }
 
@@ -57,8 +56,17 @@ module "worker" {
 }
 ```
 
-Keep delegation hosts in `hosts` even when `limit` selects only workers. The
-full inventory is available to the playbook; the limit selects execution hosts.
+Every host in `hosts` (address, port, user, key path and host vars) is part of
+each call's hash, so pass a call only its execution hosts plus the hosts it
+delegates to. With the whole map in every call, changing one node re-runs every
+step. For per-node calls:
+`hosts = { head = local.hosts.head, (each.key) = local.hosts[each.key] }` with
+`limit = [each.key]`. Always set `limit` when delegation-only hosts are present,
+or the play runs on them too.
+
+`depends_on` only orders applies; it does not re-run downstream calls when an
+upstream one re-runs. Share one `generation` across a chain when a rebuild must
+re-run every step.
 
 ## Inputs
 
@@ -69,8 +77,8 @@ All inputs are public data. Exact validation rules live in
 |------|------|---------|----------|
 | `collection` | `object({ source = string, ref = optional(string) })` | Required | A `git+https://`, `git+ssh://` or `git+file://` URL, with an immutable semver tag or lowercase 40-hex commit `ref`; branches are refused. `source` may not contain commas or whitespace; a collection inside a repository is addressed as `git+https://host/org/repo.git#/subdir/`. Alternatively, an absolute development directory containing `galaxy.yml`, with `ref` omitted. |
 | `playbook` | `string` | Required | Lowercase `namespace.collection.playbook` FQCN. |
-| `hosts` | `map(object(...))` | Required | Nonempty complete SSH inventory, described below. |
-| `limit` | `list(string)` | `null` | All hosts by default; otherwise a nonempty list of names from `hosts`. |
+| `hosts` | `map(object(...))` | Required | Nonempty map of execution and delegation hosts, described below. |
+| `limit` | `list(string)` | `null` | All hosts by default; otherwise a nonempty list of names from `hosts`. Set it whenever delegation-only hosts are present. |
 | `vars` | `any` | `{}` | Object/map of public extra variables, including nested JSON values. Top-level `ansible_*` keys are refused. |
 | `host_key_check` | `bool` | `true` | Verify SSH host keys using the caller's trust configuration; see [Host keys](#host-keys). |
 | `generation` | `string` | `""` | Opaque re-run token, for example after a rebuild or secret rotation. |
@@ -81,20 +89,24 @@ Each `hosts` entry has required `address`, `user` and `ssh_private_key_file`
 strings, optional `port` (integer 1–65535, default 22), and optional `vars`
 (`map(string)`, default `{}`). Key paths must be absolute controller paths.
 Inventory names start with a letter or digit and otherwise contain only letters,
-digits, `_`, `.` or `-`. Addresses cannot start with `-` or contain whitespace;
-users must be nonblank without whitespace. Host `vars` cannot contain
-`ansible_*` keys: connection settings belong in the explicit host fields.
-Use top-level `vars` for structured values.
+digits, `_`, `.` or `-`; `all`, `ungrouped`, `localhost` and `127.0.0.1` are
+reserved. Addresses cannot start with `-` or contain whitespace; users must be
+nonblank without whitespace. Host `vars` cannot contain `ansible_*` keys:
+connection settings belong in the explicit host fields. Use top-level `vars` for
+structured values.
 
 No input, including nested values, may contain Jinja opening delimiters
-`{{`, `{%` or `{#`: Ansible would treat these as controller-side template source.
+`{{`, `{%` or `{#`, or a string starting with `#jinja2:` (Ansible's override
+header makes such a string a template even without delimiters): Ansible would
+treat these as controller-side template source. A space before `#jinja2:` makes
+it literal text, which is accepted.
 
 ## What re-runs it
 
 The replacement hash covers:
 
-- Collection source and ref, playbook FQCN, and the complete generated inventory
-  (including per-host vars and host-key policy).
+- Collection source and ref, playbook FQCN, and the generated inventory: every
+  host passed in `hosts`, including per-host vars, and the host-key policy.
 - `limit`, `vars`, `timeout` and `generation`.
 - The contents of the selected Ansible requirements file.
 - For local collections, sorted filenames and contents under `galaxy.yml`,
@@ -111,6 +123,16 @@ the module never reads a private key or secret file's contents. Rotating content
 without changing paths does not alter the hash: change `generation` explicitly.
 Do not put credentials in collection URLs or secret values in `vars`.
 
+Marking any input `sensitive` replaces the streamed provisioner output (OpenTofu
+behaviour), but a failed run's error still includes the tail (about 8 KiB) of
+the output, so this is not redaction. `generation` is not part of the
+provisioner configuration. Leave inputs unmarked to keep the logs.
+
+Git installs never prompt: `GIT_TERMINAL_PROMPT=0` and, unless the caller set
+`GIT_SSH_COMMAND`, `GIT_SSH` or `core.sshCommand`, `ssh -o BatchMode=yes`, both
+for the collection install only. Provide keys through ssh-agent, `~/.ssh/config`
+or those settings.
+
 Inventory and variables travel through environment variables into per-run 0600
 files inside a private temporary directory. Cleanup removes them on success,
 failure, timeout and interrupt. This is not log redaction: the collection owns
@@ -123,8 +145,16 @@ Git collections are cached at
 Installations publish atomically so concurrent first runs can share one entry.
 The cache is never pruned. Removing the module's collection cache with `rm -rf`
 is safe between runs; the next required run reinstalls it. Deletion alone does
-not trigger an apply. Local collections install afresh in each run's temporary
-directory and never use this cache.
+not trigger an apply. A hard kill can leave a stale `*.tmp.<pid>` staging
+directory beside the entries; it is safe to `rm -rf`.
+
+The cache is controller-local trust: collection code from it runs with your
+privileges. `XDG_CACHE_HOME` (or `~/.cache`) must be private to the controller
+user. A run refuses to use `ansible-role`, its `collections` directory or an
+entry that is not owned by the current user or is writable by group or others.
+
+Local collections install afresh in each run's temporary directory and never use
+this cache.
 
 ## Host keys
 
@@ -154,6 +184,10 @@ signals are blocked so the supervisor can freeze and kill the attached tree
 before workers are reparented. Timeout reports exit 124; `timeout --kill-after=30s`
 is the outer escalation guard, not the tree-cleanup mechanism.
 
+The watcher notices the loss of the launching shell, not of OpenTofu itself: if
+OpenTofu is SIGKILLed or OOM-killed in a way that leaves that shell alive, the
+run continues until the timeout.
+
 ## Prerequisites
 
 On the controller:
@@ -165,7 +199,9 @@ On the controller:
 - A compatible `timeout`; uutils 0.10 and GNU coreutils 9.7 were verified with
   the real timeout/interrupt safety tests.
 - `uv`, `git` and the OpenSSH client (`ssh`), plus access to the collection and
-  pinned Python packages.
+  pinned Python packages. Python >= 3.12 must be discoverable by uv, or uv must
+  be allowed to download a managed interpreter. Git installs never prompt; see
+  [Secrets](#secrets) for supplying SSH keys.
 - A short `TMPDIR` (or the default short system temporary path). SSH control
   sockets and Ansible controller sockets must fit the Unix-socket path limit;
   deeply nested workspace paths can exceed it.
@@ -181,3 +217,28 @@ and controller-only checks are in [tests/README.md](tests/README.md).
 - Collection dependencies are not installed (`--no-deps`); provide a
   self-contained collection or arrange its requirements separately.
 - Cache storage is unbounded, and git tags must stay immutable.
+- Each JSON document handed to the run (inventory, vars) is limited to about
+  128 KiB (Linux `MAX_ARG_STRLEN` for one environment string).
+- Secret file paths in `vars` must be absolute controller paths: the run's
+  working directory is the module directory, not yours.
+- The default pin fixes versions, not hashes: `uv run --with-requirements` does
+  not verify `--hash` lines (checked with uv 0.9), so a hash-locked file would be
+  a false assurance.
+
+## For collection authors
+
+What the module guarantees to the playbook it runs:
+
+- Target `hosts: all`. The inventory has only the implicit `all` and
+  `ungrouped` groups; a play targeting any other group matches nothing and still
+  exits 0.
+- Top-level `vars` are extra vars: they override same-named host vars and
+  `set_fact` cannot change them.
+- Ansible and its dependencies come from the pinned package; collection
+  dependencies are not installed (`--no-deps`).
+- Controller-local tasks run with SIGINT and SIGTERM blocked: bound them with
+  `timeout -k` or a SIGKILL-able design. They run with umask 077 and a private
+  `TMPDIR` that is deleted when the run ends.
+- Inherited `ANSIBLE_*` environment variables override the module's
+  `ansible.cfg` (for example `ANSIBLE_LOG_PATH` can write task output to a file).
+
